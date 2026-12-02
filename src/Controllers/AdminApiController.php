@@ -10,6 +10,7 @@ use AlumniIstü\Models\JobPosting;
 use AlumniIstü\Services\AlumniService;
 use AlumniIstü\Services\AnnouncementService;
 use AlumniIstü\Services\AuthService;
+use AlumniIstü\Services\MailService;
 
 /**
  * AdminApiController - Protected Administrative Control Plane for AlumniIstü.
@@ -19,15 +20,18 @@ class AdminApiController {
     private AuthService $authService;
     private AlumniService $alumniService;
     private AnnouncementService $announcementService;
+    private MailService $mailService;
 
     public function __construct(
         ?AuthService $authService = null,
         ?AlumniService $alumniService = null,
-        ?AnnouncementService $announcementService = null
+        ?AnnouncementService $announcementService = null,
+        ?MailService $mailService = null
     ) {
         $this->authService = $authService ?? new AuthService();
         $this->alumniService = $alumniService ?? new AlumniService();
         $this->announcementService = $announcementService ?? new AnnouncementService();
+        $this->mailService = $mailService ?? new MailService();
     }
 
     /**
@@ -495,6 +499,49 @@ class AdminApiController {
         Response::json([
             'status' => 'success',
             'message' => "Announcement #{$id} deleted successfully.",
+        ], 200);
+    }
+
+    /**
+     * GET /api/v1/admin/mail/status
+     * Return safe, non-secret Mailtrap SMTP readiness diagnostics via MailService.
+     */
+    public function mailStatus(): void {
+        Response::json([
+            'status' => 'success',
+            'data' => $this->mailService->getStatus(),
+        ], 200);
+    }
+
+    /**
+     * POST /api/v1/admin/mail/test
+     * Admin Mail Test endpoint following Controller -> MailService -> MailProviderInterface.
+     */
+    public function sendTestEmail(): void {
+        $input = $this->getRequestPayload();
+        $to = trim((string)($input['to'] ?? ''));
+        $subject = trim((string)($input['subject'] ?? ''));
+        $message = trim((string)($input['message'] ?? ''));
+
+        $result = $this->mailService->sendTestEmail($to, $subject, $message);
+
+        if (!$result['ok']) {
+            Response::json([
+                'status' => 'error',
+                'code' => $result['status'],
+                'error_code' => $result['error_code'] ?? 'MAIL_DELIVERY_FAILED',
+                'message' => $result['message'],
+                'smtp_error' => $result['smtp_error'] ?? null,
+                'data' => $result['data'] ?? null,
+            ], $result['status']);
+            return;
+        }
+
+        Response::json([
+            'status' => 'success',
+            'message' => $result['message'],
+            'sent_by' => RequestContext::user(),
+            'data' => $result['data'] ?? [],
         ], 200);
     }
 

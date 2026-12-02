@@ -62,6 +62,14 @@ class WebController {
         Response::html(__DIR__ . '/../../templates/login.html');
     }
 
+    public function forgotPassword(): void {
+        Response::html(__DIR__ . '/../../templates/forgot-password.html');
+    }
+
+    public function resetPassword(): void {
+        Response::html(__DIR__ . '/../../templates/reset-password.html');
+    }
+
     public function admin(): void {
         Response::html(__DIR__ . '/../../templates/admin.html');
     }

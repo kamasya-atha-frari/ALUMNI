@@ -15,5 +15,8 @@ Thumbs.db
 *.swp
 *.swo
 
+# Composer dependencies
+/vendor/
+
 # Temporary database files
 *.sql.bak

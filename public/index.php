@@ -6,7 +6,13 @@ declare(strict_types=1);
  * Istanbul University MIS (YBS)
  */
 
-// PSR-4 Style Lightweight Autoloader
+// Composer Autoloader (PHPMailer & PSR-4) with lightweight fallback autoloader
+$composerAutoload = __DIR__ . '/../vendor/autoload.php';
+if (file_exists($composerAutoload)) {
+    require_once $composerAutoload;
+}
+
+// PSR-4 Style Lightweight Autoloader (Standby fallback if vendor/ is not installed yet)
 spl_autoload_register(function (string $class): void {
     $prefix = 'AlumniIstü\\';
     $baseDir = __DIR__ . '/../src/';
@@ -28,6 +34,7 @@ use AlumniIstü\Core\Router;
 use AlumniIstü\Core\Response;
 use AlumniIstü\Core\Env;
 use AlumniIstü\Controllers\AdminApiController;
+use AlumniIstü\Controllers\AiApiController;
 use AlumniIstü\Controllers\AlumniApiController;
 use AlumniIstü\Controllers\AuthApiController;
 use AlumniIstü\Controllers\JobPostingApiController;
@@ -125,6 +132,8 @@ $router->get('/register', [WebController::class, 'register']);
 $router->get('/signup', fn() => Response::redirect('/register'));
 $router->get('/login', [WebController::class, 'login']);
 $router->get('/signin', fn() => Response::redirect('/login'));
+$router->get('/forgot-password', [WebController::class, 'forgotPassword']);
+$router->get('/reset-password', [WebController::class, 'resetPassword']);
 // Authenticated User Profile & Personal Activity — Protected server-side by AuthMiddleware
 $router->get('/my-profile', [WebController::class, 'myProfile'], [new AuthMiddleware()]);
 $router->get('/profile', [WebController::class, 'myProfile'], [new AuthMiddleware()]);
@@ -132,6 +141,11 @@ $router->get('/profile', [WebController::class, 'myProfile'], [new AuthMiddlewar
 $router->get(
     '/admin',
     [WebController::class, 'admin'],
+    [new AuthMiddleware(), RoleMiddleware::requireRole(['admin'])]
+);
+$router->get(
+    '/admin/mail-test',
+    fn() => Response::redirect('/admin?tab=mail'),
     [new AuthMiddleware(), RoleMiddleware::requireRole(['admin'])]
 );
 $router->get('/admin-panel', fn() => Response::redirect('/admin'));
@@ -207,6 +221,9 @@ $router->get('/api/v1/auth/me', [AuthApiController::class, 'me'], [new AuthMiddl
 $router->get('/api/v1/auth/google', [AuthApiController::class, 'googleRedirect']);
 $router->get('/api/v1/auth/google/callback', [AuthApiController::class, 'googleCallback']);
 $router->post('/api/v1/auth/google/token', [AuthApiController::class, 'googleToken']);
+$router->post('/api/v1/auth/forgot-password', [AuthApiController::class, 'forgotPassword']);
+$router->get('/api/v1/auth/reset-password/verify', [AuthApiController::class, 'verifyResetToken']);
+$router->post('/api/v1/auth/reset-password', [AuthApiController::class, 'resetPassword']);
 $router->get('/api/v1/departments', [AuthApiController::class, 'departments']);
 
 $router->get('/api/auth/providers', [AuthApiController::class, 'providers']);
@@ -218,6 +235,9 @@ $router->get('/api/auth/me', [AuthApiController::class, 'me'], [new AuthMiddlewa
 $router->get('/api/auth/google', [AuthApiController::class, 'googleRedirect']);
 $router->get('/api/auth/google/callback', [AuthApiController::class, 'googleCallback']);
 $router->post('/api/auth/google/token', [AuthApiController::class, 'googleToken']);
+$router->post('/api/auth/forgot-password', [AuthApiController::class, 'forgotPassword']);
+$router->get('/api/auth/reset-password/verify', [AuthApiController::class, 'verifyResetToken']);
+$router->post('/api/auth/reset-password', [AuthApiController::class, 'resetPassword']);
 $router->get('/api/departments', [AuthApiController::class, 'departments']);
 
 // Public Published Department Announcements
@@ -270,6 +290,19 @@ foreach (['/api/v1/admin', '/api/admin'] as $adminPrefix) {
     $router->put("{$adminPrefix}/announcements/{id}", [AdminApiController::class, 'updateAnnouncement'], $adminGuard);
     $router->patch("{$adminPrefix}/announcements/{id}", [AdminApiController::class, 'updateAnnouncement'], $adminGuard);
     $router->delete("{$adminPrefix}/announcements/{id}", [AdminApiController::class, 'deleteAnnouncement'], $adminGuard);
+
+    // Outbound Mailtrap SMTP Diagnostics & Admin Mail Test (Controller -> MailService -> MailtrapProvider)
+    $router->get("{$adminPrefix}/mail/status", [AdminApiController::class, 'mailStatus'], $adminGuard);
+    $router->post("{$adminPrefix}/mail/test", [AdminApiController::class, 'sendTestEmail'], $adminGuard);
+}
+
+// =============================================================
+// External AI Assistant Service API (Controller -> AiService -> GeminiAiProvider)
+// =============================================================
+foreach (['/api/v1/ai', '/api/ai'] as $aiPrefix) {
+    $router->get("{$aiPrefix}/status", [AiApiController::class, 'status']);
+    $router->post("{$aiPrefix}/job-description", [AiApiController::class, 'generateJobDescription']);
+    $router->post("{$aiPrefix}/alumni-bio", [AiApiController::class, 'generateAlumniBio']);
 }
 
 // =============================================================

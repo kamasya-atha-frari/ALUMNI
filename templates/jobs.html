@@ -55,6 +55,7 @@
             </a>
 
             <nav data-auth-nav-links class="flex flex-wrap items-center gap-1">
+                <a href="/" class="mercury-nav-pill">Directory</a>
                 <a href="/directory" class="mercury-nav-pill">Directory</a>
                 <a href="/jobs" class="mercury-nav-pill active">Job Board</a>
                 <a href="/analytics" class="mercury-nav-pill">Career Graph</a>
@@ -230,14 +231,31 @@
                     <input id="jobSalary" type="text" placeholder="Competitive / ₺120k–₺160k" class="field-input">
                 </div>
 
+                <div class="rounded-xl bg-[#0f1a30]/75 border border-[#FF6B58]/30 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div class="space-y-0.5">
+                        <div class="text-xs font-medium text-[#F4EDE0] flex items-center gap-1.5">
+                            <i class="fa-solid fa-wand-magic-sparkles text-[#FF6B58]"></i>
+                            <span>AI Job Description Assistant</span>
+                        </div>
+                        <p id="aiJobHint" class="text-[11px] text-[#F4EDE0]/60">
+                            Fill in Role Title &amp; Company above, then generate or polish Role Overview and Requirements.
+                        </p>
+                    </div>
+                    <button type="button" id="aiGenerateJobBtn" onclick="generateJobWithAi()" class="mercury-btn-ghost !py-2 !px-4 !text-xs whitespace-nowrap border-[#FF6B58]/50 text-[#FF6B58]">
+                        <i id="aiJobSpinner" class="fa-solid fa-spinner fa-spin hidden"></i>
+                        <i class="fa-solid fa-wand-magic-sparkles text-xs"></i>
+                        <span id="aiJobBtnText">Generate with AI</span>
+                    </button>
+                </div>
+
                 <div>
                     <label for="jobDesc" class="block text-xs text-[#F4EDE0]/75 mb-1">Role Overview *</label>
-                    <textarea id="jobDesc" rows="3" required placeholder="Describe responsibilities, tech stack, and mission..." class="field-input"></textarea>
+                    <textarea id="jobDesc" rows="4" required placeholder="Describe responsibilities, tech stack, and mission..." class="field-input"></textarea>
                 </div>
 
                 <div>
                     <label for="jobReq" class="block text-xs text-[#F4EDE0]/75 mb-1">Requirements</label>
-                    <textarea id="jobReq" rows="2" placeholder="PHP 8.2, MySQL, Distributed Systems, MIS/CS background..." class="field-input"></textarea>
+                    <textarea id="jobReq" rows="3" placeholder="PHP 8.2, MySQL, Distributed Systems, MIS/CS background..." class="field-input"></textarea>
                 </div>
 
                 <div class="flex items-center justify-end gap-3 pt-2 border-t border-[#F4EDE0]/12">
@@ -547,11 +565,78 @@
 
         function openJobModal() {
             document.getElementById('jobForm').reset();
+            const hint = document.getElementById('aiJobHint');
+            if (hint) {
+                hint.textContent = 'Fill in Role Title & Company above, then generate or polish Role Overview and Requirements.';
+                hint.className = 'text-[11px] text-[#F4EDE0]/60';
+            }
             document.getElementById('jobModal').classList.remove('hidden');
         }
 
         function closeJobModal() {
             document.getElementById('jobModal').classList.add('hidden');
+        }
+
+        async function generateJobWithAi() {
+            const title = document.getElementById('jobTitle').value.trim();
+            const company = document.getElementById('jobCompanyName').value.trim();
+            const hint = document.getElementById('aiJobHint');
+            const btn = document.getElementById('aiGenerateJobBtn');
+            const spinner = document.getElementById('aiJobSpinner');
+            const btnText = document.getElementById('aiJobBtnText');
+
+            if (!title) {
+                hint.textContent = 'Please enter a Role Title first so the AI can draft the posting.';
+                hint.className = 'text-[11px] text-[#FF6B58]';
+                document.getElementById('jobTitle').focus();
+                return;
+            }
+
+            btn.disabled = true;
+            spinner.classList.remove('hidden');
+            btnText.textContent = 'Generating...';
+            hint.textContent = 'Calling AlumniIstü AI Service (POST /api/v1/ai/job-description)...';
+            hint.className = 'text-[11px] text-[#F4EDE0]/75';
+
+            try {
+                const res = await fetch('/api/v1/ai/job-description', {
+                    method: 'POST',
+                    headers: authHeaders({ 'Content-Type': 'application/json' }),
+                    body: JSON.stringify({
+                        title,
+                        company_name: company,
+                        location: document.getElementById('jobLocation').value.trim(),
+                        job_type: document.getElementById('jobType').value,
+                        experience_level: document.getElementById('jobExp').value.trim(),
+                        salary_range: document.getElementById('jobSalary').value.trim(),
+                        description: document.getElementById('jobDesc').value.trim(),
+                        requirements: document.getElementById('jobReq').value.trim()
+                    })
+                });
+                const payload = await res.json();
+                if (!res.ok || payload.status !== 'success') {
+                    hint.textContent = payload.message || 'AI generation failed.';
+                    hint.className = 'text-[11px] text-[#FF6B58]';
+                    return;
+                }
+
+                const d = payload.data || {};
+                if (d.description) document.getElementById('jobDesc').value = d.description;
+                if (d.requirements) document.getElementById('jobReq').value = d.requirements;
+
+                const modeLabel = d.fallback_mode
+                    ? 'Draft generated via Local AI Fallback Mode (set AI_API_KEY in .env for live Gemini API).'
+                    : `Draft generated via ${d.provider || 'Gemini AI'} (${d.model || 'gemini'}).`;
+                hint.textContent = modeLabel;
+                hint.className = 'text-[11px] text-emerald-300';
+            } catch (err) {
+                hint.textContent = 'Network error calling AI service: ' + err.message;
+                hint.className = 'text-[11px] text-[#FF6B58]';
+            } finally {
+                btn.disabled = false;
+                spinner.classList.add('hidden');
+                btnText.textContent = 'Generate with AI';
+            }
         }
 
         async function handleJobSubmit(e) {

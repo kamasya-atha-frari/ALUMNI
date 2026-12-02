@@ -196,9 +196,16 @@
                     </div>
 
                     <div>
-                        <div class="flex items-center justify-between mb-1.5">
+                        <div class="flex flex-wrap items-center justify-between gap-2 mb-1.5">
                             <label for="f_bio" class="text-xs text-[#F4EDE0]/80">Bio / Career Summary</label>
-                            <span id="bioCounter" class="text-[11px] font-mono text-[#F4EDE0]/50">0 / 1000</span>
+                            <div class="flex items-center gap-3">
+                                <button type="button" id="aiBioBtn" class="text-[11px] px-3 py-1 rounded-full border border-[#FF6B58]/50 text-[#FF6B58] hover:bg-[#FF6B58]/15 transition inline-flex items-center gap-1.5">
+                                    <i id="aiBioSpinner" class="fa-solid fa-spinner fa-spin hidden"></i>
+                                    <i class="fa-solid fa-wand-magic-sparkles"></i>
+                                    <span id="aiBioBtnText">Generate with AI</span>
+                                </button>
+                                <span id="bioCounter" class="text-[11px] font-mono text-[#F4EDE0]/50">0 / 1000</span>
+                            </div>
                         </div>
                         <textarea id="f_bio" rows="3" maxlength="1000" placeholder="Share your career focus, mentoring interests, or academic background..." class="field-input"></textarea>
                     </div>
@@ -523,6 +530,48 @@
                 showToast(`Network error: ${err.message}`, 'error');
             } finally {
                 btn.disabled = false;
+            }
+        });
+
+        document.getElementById('aiBioBtn')?.addEventListener('click', async () => {
+            const btn = document.getElementById('aiBioBtn');
+            const spinner = document.getElementById('aiBioSpinner');
+            const label = document.getElementById('aiBioBtnText');
+
+            btn.disabled = true;
+            spinner.classList.remove('hidden');
+            label.textContent = 'Drafting...';
+
+            try {
+                const res = await fetch(apiUrl('/api/v1/ai/alumni-bio'), {
+                    method: 'POST',
+                    credentials: 'same-origin',
+                    headers: authHeaders({ 'Content-Type': 'application/json' }),
+                    body: JSON.stringify({
+                        full_name: document.getElementById('f_full_name').value.trim(),
+                        job_title: document.getElementById('f_job_title').value.trim(),
+                        company: document.getElementById('f_company').value.trim(),
+                        graduation_year: document.getElementById('f_graduation_year').value.trim(),
+                        location: document.getElementById('f_location').value.trim(),
+                        skills: document.getElementById('f_skills').value.trim(),
+                        bio: document.getElementById('f_bio').value.trim()
+                    })
+                });
+                const json = await res.json();
+                if (!res.ok || json.status !== 'success') {
+                    showToast(json.message || 'Could not generate bio.', 'error');
+                    return;
+                }
+                const bioEl = document.getElementById('f_bio');
+                bioEl.value = json.data?.bio || '';
+                document.getElementById('bioCounter').textContent = `${bioEl.value.length} / 1000`;
+                showToast(json.message || 'AI bio draft generated.', 'success');
+            } catch (err) {
+                showToast(`AI request failed: ${err.message}`, 'error');
+            } finally {
+                btn.disabled = false;
+                spinner.classList.add('hidden');
+                label.textContent = 'Generate with AI';
             }
         });
 

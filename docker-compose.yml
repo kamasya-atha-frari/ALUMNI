@@ -32,11 +32,23 @@ services:
       - ADMIN_EMAIL=${ADMIN_EMAIL:-kamasyaatha.frari@ogr.iu.edu.tr}
       - ADMIN_FULL_NAME=${ADMIN_FULL_NAME:-Kamasya Atha Frari}
       - ADMIN_PASSWORD=${ADMIN_PASSWORD:-AdminPass2026!}
+      - APP_URL=${APP_URL:-http://localhost:8080}
+      - MAIL_HOST=${MAIL_HOST:-sandbox.smtp.mailtrap.io}
+      - MAIL_PORT=${MAIL_PORT:-2525}
+      - MAIL_USERNAME=${MAIL_USERNAME:-}
+      - MAIL_PASSWORD=${MAIL_PASSWORD:-}
+      - MAIL_ENCRYPTION=${MAIL_ENCRYPTION:-tls}
+      - MAIL_FROM_ADDRESS=${MAIL_FROM_ADDRESS:-noreply@alumniistu.local}
+      - MAIL_FROM_NAME=${MAIL_FROM_NAME:-AlumniIstü}
+      - AI_PROVIDER=${AI_PROVIDER:-gemini}
+      - AI_API_KEY=${AI_API_KEY:-}
+      - AI_MODEL=${AI_MODEL:-gemini-2.0-flash}
     depends_on:
       db:
         condition: service_healthy
     volumes:
       - ./:/var/www/html
+      - /var/www/html/vendor
 
   db:
     image: mysql:8.0

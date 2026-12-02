@@ -50,3 +50,6 @@ Trace:
 #5 /var/www/html/public/index.php(395): AlumniIstü\Core\Router->resolve('GET', '/alumni/8')
 #6 {main}
 --------------------------------------------------------------------------------
+[2026-12-02 12:48:15] [MAIL:ADMIN_TEST] [Provider:mailtrap_smtp] To: kamasyatest@example.com | Subject: AlumniIstü Mailtrap SMTP Verification
+Error: PHPMailer is not installed. Run "docker compose exec app composer install" or rebuild with "docker compose up --build".
+--------------------------------------------------------------------------------

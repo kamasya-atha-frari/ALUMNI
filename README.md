@@ -78,9 +78,10 @@ Structured database migrations stored in `database/migrations/`:
 - `008_create_revoked_tokens_table.sql` (Server-side JWT logout revocation blocklist)
 - `009_create_announcements_table.sql` (Admin-managed department announcements)
 - `010_add_profile_fields_to_users_table.sql` (Editable profile bio, contact links & skills)
+- `011_create_password_resets_table.sql` (Single-use, time-limited password reset tokens)
 - Run migrations:
   ```bash
-  php database/migrate.php [up|status|fresh]
+  docker compose exec app php database/migrate.php [up|status|fresh]
   ```
 
 ### 2.6 Data Factory & Seeder (Requirement ⑥)
@@ -255,7 +256,133 @@ curl http://localhost:8080/api/auth/me \
   docker compose exec app php tests/test_admin_panel.php
   docker compose exec app php tests/test_user_profile_ownership.php
   docker compose exec app php tests/test_middleware_and_validation.php
+  docker compose exec app php tests/test_external_services.php
   ```
+
+---
+
+### 2.10 Application Architecture & Layers (`Controller → Service → Provider → Database`)
+
+AlumniIstü enforces a strict layered architecture separating HTTP transport, domain orchestration, third-party external providers, and relational persistence. Controllers **never** instantiate SDKs (such as PHPMailer or cURL calls to external APIs) directly—they always call domain services, which depend on provider interfaces.
+
+```mermaid
+flowchart LR
+    Client["Browser / REST Client"] --> Router["Front Controller & Router\n(public/index.php + Middleware)"]
+    Router --> Ctrl["Controllers Layer\n(AdminApiController, AuthApiController,\nAiApiController, JobPostingApiController)"]
+    Ctrl --> Svc["Services Layer\n(MailService, PasswordResetService,\nAiService, AuthService, AlumniService)"]
+    Svc --> Prov["Providers Layer (Out Services)\n(MailProviderInterface -> MailtrapProvider\nAiProviderInterface -> GeminiAiProvider)"]
+    Svc --> Data["Repository / Models & Database\n(PDO Prepared Statements -> MySQL 8.0\n+ Standby Fallback Store)"]
+    Prov --> ExtMail["Mailtrap SMTP\n(PHPMailer)"]
+    Prov --> ExtAI["Google Gemini REST API\n(cURL + Local Fallback)"]
+```
+
+```text
+HTTP Request
+   │
+   ▼
+┌─────────────────────────────────────────────────────────────────────────┐
+│  1. Routing & Middleware Layer  (public/index.php, src/Middleware/*)    │
+│     LoggerMiddleware → AuthMiddleware → RoleMiddleware → Guardians      │
+└────────────────────────────────────┬────────────────────────────────────┘
+                                     ▼
+┌─────────────────────────────────────────────────────────────────────────┐
+│  2. Controller Layer            (src/Controllers/*)                     │
+│     Parses JSON/HTTP input, enforces auth context, formats JSON/HTML    │
+│     • AdminApiController  • AuthApiController  • AiApiController        │
+└────────────────────────────────────┬────────────────────────────────────┘
+                                     ▼
+┌─────────────────────────────────────────────────────────────────────────┐
+│  3. Service Layer               (src/Services/*)                        │
+│     Pure domain logic, validation, branded templates, workflow state    │
+│     • MailService  • PasswordResetService  • AiService  • AuthService   │
+└───────────────┬─────────────────────────────────────────┬───────────────┘
+                │ (External SDK / HTTP via Interface)     │ (Prepared PDO)
+                ▼                                         ▼
+┌──────────────────────────────────────┐   ┌──────────────────────────────┐
+│  4a. Provider Layer (src/Providers/) │   │  4b. Repository / Database   │
+│  • MailProviderInterface             │   │  • MySQL 8.0 (InnoDB/PDO)    │
+│    └─ MailtrapProvider (PHPMailer)   │   │  • Models & Standby Fallback │
+│  • AiProviderInterface               │   │  • tables: users, alumni,    │
+│    └─ GeminiAiProvider (cURL/Mock)   │   │    password_resets, ...      │
+└──────────────────────────────────────┘   └──────────────────────────────┘
+```
+
+---
+
+### 2.11 Out Services (External Integrations)
+
+#### A. Mailing Service (Mailtrap SMTP via PHPMailer)
+
+Outbound email delivery is implemented through `MailProviderInterface` → `MailtrapProvider` (using **PHPMailer 6.9** installed via Composer) and orchestrated by `MailService`.
+
+1. **Install Composer Dependencies & Rebuild Container**:
+   ```bash
+   docker compose up --build -d
+   # Or install/refresh inside a running container:
+   docker compose exec app composer install
+   ```
+
+2. **Configure Mailtrap Sandbox Credentials in `.env`**:
+   Create a free inbox at [Mailtrap Email Testing](https://mailtrap.io) → **Inboxes** → **SMTP Settings** → **Integrations: PHPMailer**, and populate `.env`:
+   ```env
+   APP_URL=http://localhost:8080
+   MAIL_HOST=sandbox.smtp.mailtrap.io
+   MAIL_PORT=2525
+   MAIL_USERNAME=your_mailtrap_username
+   MAIL_PASSWORD=your_mailtrap_password
+   MAIL_ENCRYPTION=tls
+   MAIL_FROM_ADDRESS=noreply@alumniistu.local
+   MAIL_FROM_NAME="AlumniIstü"
+   ```
+
+3. **Admin Panel — Mail Test Feature**:
+   - Sign in as an `admin` account and navigate to **`/admin`** → **Mail Test** tab (or visit **`/admin/mail-test`**).
+   - Inspect the live SMTP readiness panel (`GET /api/v1/admin/mail/status`), which checks `.env` credential presence and PHPMailer availability without exposing secrets.
+   - Enter Recipient Email (`to`), Subject (`subject`), and Message Body (`message`), then click **Send Test Email** (`POST /api/v1/admin/mail/test`).
+   - Displays immediate delivery confirmation or exact SMTP error details if credentials are missing/invalid.
+
+4. **Automated Registration Welcome Email**:
+   - After `POST /api/v1/auth/register` (or new Google OAuth registration) persists a user, `AuthApiController` calls `MailService->sendWelcomeEmail($email, $fullName)`.
+   - Mail delivery failures are caught and logged to `logs/error.logs` gracefully so registration never crashes if Mailtrap credentials are not yet populated.
+
+5. **Forgot Password & Reset Password Workflow**:
+   - **Request Reset**: Visit **`/forgot-password`** (linked from `/login`) or call `POST /api/v1/auth/forgot-password` with `{"email": "user@ogr.iu.edu.tr"}`.
+   - Generates a cryptographically secure 64-char hex token (`bin2hex(random_bytes(32))`), stores it in `password_resets` with a **1-hour expiration**, and dispatches a branded reset email via `MailService->sendPasswordResetEmail()`.
+   - **Verify & Reset**: Open the emailed link **`/reset-password?token=<token>`**. The UI validates the token (`GET /api/v1/auth/reset-password/verify?token=...`), enforces password complexity, hashes the new password with `password_hash()`, updates `users.password_hash`, and deletes/invalidates the used token (`POST /api/v1/auth/reset-password`).
+
+#### B. AI Assistant Service (Google Gemini API + Safe Local Fallback)
+
+A second external service built on the identical **`Controller → Service → Provider`** architecture (`AiApiController → AiService → GeminiAiProvider` implementing `AiProviderInterface`).
+
+1. **Configure `.env` (Optional — Works Locally Without a Key)**:
+   ```env
+   AI_PROVIDER=gemini
+   AI_API_KEY=
+   AI_MODEL=gemini-2.0-flash
+   ```
+   - When `AI_API_KEY` is set (obtain one from [Google AI Studio](https://aistudio.google.com/app/apikey)), `GeminiAiProvider` calls the live Gemini REST API over cURL (`x-goog-api-key`).
+   - When `AI_API_KEY` is empty (or unreachable offline), the provider safely falls back to **Local Fallback Mode**, returning tailored drafts so all UI features and endpoints remain 100% testable locally.
+
+2. **Endpoints & UI Usage**:
+   - `GET /api/v1/ai/status` — Check AI provider mode (`live` vs `local_fallback`) and active model.
+   - `POST /api/v1/ai/job-description` — Generate or polish Job Board **Role Overview** and **Requirements**. Wired to the **"Generate with AI"** button inside the **Publish New Job Mandate** modal at **`/jobs`**.
+   - `POST /api/v1/ai/alumni-bio` — Draft a concise professional alumni bio summary. Wired to the **"Generate with AI"** button in the Bio editor at **`/my-profile`**.
+
+#### C. Database Migration for `password_resets`
+
+Apply migration `011_create_password_resets_table.sql` (table is also auto-created on first use if needed):
+
+```bash
+docker compose exec app php database/migrate.php up
+docker compose exec app php database/migrate.php status
+```
+
+Schema (`database/migrations/011_create_password_resets_table.sql`):
+- `id` (`INT AUTO_INCREMENT PRIMARY KEY`)
+- `email` (`VARCHAR(150) NOT NULL`, indexed)
+- `token` (`VARCHAR(128) NOT NULL UNIQUE`)
+- `expires_at` (`DATETIME NOT NULL`, indexed)
+- `created_at` (`TIMESTAMP DEFAULT CURRENT_TIMESTAMP`)
 
 ---
 
@@ -316,10 +443,22 @@ alumni/
 │   │   └── Enums/
 │   │       ├── UserRole.php    # Backed Enum: ALUMNI, STUDENT, FACULTY, ADMIN
 │   │       └── MentorshipStatus.php # Backed Enum: AVAILABLE, AT_CAPACITY, INACTIVE
+│   ├── Providers/              # [Out Services] External provider interfaces & implementations
+│   │   ├── MailProviderInterface.php   # Outbound mail provider contract
+│   │   ├── MailtrapProvider.php        # Mailtrap SMTP transport via PHPMailer
+│   │   ├── AiProviderInterface.php     # Generative AI provider contract
+│   │   └── GeminiAiProvider.php        # Google Gemini HTTP/cURL provider + local fallback
 │   ├── Services/
-│   │   ├── AlumniService.php   # Business logic, full CRUD operations & career analytics
-│   │   └── UserService.php     # In-memory user management without database
+│   │   ├── AlumniService.php           # Business logic, full CRUD operations & career analytics
+│   │   ├── AuthService.php             # Registration, login, Google OAuth & password updates
+│   │   ├── MailService.php             # Domain email service (test, welcome, password reset)
+│   │   ├── PasswordResetService.php    # Tokenized 1-hour password reset workflow
+│   │   ├── AiService.php               # AI job description & alumni bio assistant
+│   │   └── UserService.php             # In-memory user management without database
 │   └── Controllers/
+│       ├── AdminApiController.php      # Admin control plane + Mail Test endpoints
+│       ├── AiApiController.php         # AI Assistant REST endpoints
+│       ├── AuthApiController.php       # Auth, CAPTCHA, OAuth, Register & Password Reset API
 │       ├── AlumniApiController.php     # REST API v1 alumni CRUD endpoints
 │       ├── JobPostingApiController.php # REST API v1 job postings (validation & nested routes)
 │       ├── ApplicationApiController.php# REST API v1 applications (CRUD & nested routes)
@@ -488,10 +627,14 @@ curl -X POST http://localhost:8080/api/v1/job-postings -d '{"title":"Backend Eng
 | **Analytics UI** | [`http://localhost:8080/analytics`](http://localhost:8080/analytics) | `GET` | Career mobility graph and institutional accreditation KPIs |
 | **Register UI** | [`http://localhost:8080/register`](http://localhost:8080/register) | `GET` | Standard registration with SVG/Math CAPTCHA + Continue with Google |
 | **Login UI** | [`http://localhost:8080/login`](http://localhost:8080/login) | `GET` | Local & Google OAuth sign-in, Bearer session inspector & Logout |
-| **My Profile UI** | [`http://localhost:8080/my-profile`](http://localhost:8080/my-profile) | `GET` | Auth-protected member dashboard, profile editor & My Activity (`/dashboard`, `/profile`) |
-| **Admin Panel UI** | [`http://localhost:8080/admin`](http://localhost:8080/admin) | `GET` | Admin-only control plane for users, roles, alumni, jobs & announcements |
+| **Forgot Password** | [`http://localhost:8080/forgot-password`](http://localhost:8080/forgot-password) | `GET` | Request a single-use Mailtrap password reset email |
+| **Reset Password** | [`http://localhost:8080/reset-password`](http://localhost:8080/reset-password) | `GET` | Verify reset token and update account password |
+| **My Profile UI** | [`http://localhost:8080/my-profile`](http://localhost:8080/my-profile) | `GET` | Auth-protected member dashboard, profile editor (with AI Bio) & My Activity |
+| **Admin Panel UI** | [`http://localhost:8080/admin`](http://localhost:8080/admin) | `GET` | Admin-only control plane for users, roles, alumni, jobs, announcements & **Mail Test** (`/admin/mail-test`) |
 | **API Explorer** | [`http://localhost:8080/swagger`](http://localhost:8080/swagger) | `GET` | Interactive Swagger UI API documentation (`BearerAuth` enabled) |
-| **Auth & CAPTCHA** | [`http://localhost:8080/api/auth/captcha`](http://localhost:8080/api/auth/captcha) | `GET/POST` | `/api/auth/{captcha,register,login,logout,me,google,google/callback,google/token}` |
+| **Auth & Reset API** | [`http://localhost:8080/api/auth/captcha`](http://localhost:8080/api/auth/captcha) | `GET/POST` | `/api/v1/auth/{captcha,register,login,logout,me,google,forgot-password,reset-password}` |
+| **Admin Mail API** | [`http://localhost:8080/api/v1/admin/mail/test`](http://localhost:8080/api/v1/admin/mail/test) | `GET/POST` | Admin-only `/api/v1/admin/mail/{status,test}` via MailService → MailtrapProvider |
+| **AI Assistant API** | [`http://localhost:8080/api/v1/ai/job-description`](http://localhost:8080/api/v1/ai/job-description) | `GET/POST` | `/api/v1/ai/{status,job-description,alumni-bio}` via AiService → GeminiAiProvider |
 | **Profile API** | [`http://localhost:8080/api/v1/profile/me`](http://localhost:8080/api/v1/profile/me) | `GET/PATCH` | Authenticated own profile, `/me/activity`, and ownership-enforced `/users/{id}` |
 | **Admin API** | [`http://localhost:8080/api/v1/admin/overview`](http://localhost:8080/api/v1/admin/overview) | `CRUD` | Admin-only `/api/v1/admin/{overview,users,alumni,job-postings,announcements}` |
 | **Health Probe** | [`http://localhost:8080/api/v1/health`](http://localhost:8080/api/v1/health) | `GET` | System memory telemetry and database connectivity status |

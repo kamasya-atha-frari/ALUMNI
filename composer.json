@@ -1,0 +1,19 @@
+{
+    "name": "alumni-istu/alumni",
+    "description": "AlumniIstü — Intelligent Alumni Career Graph & Engagement Network (Istanbul University MIS)",
+    "type": "project",
+    "license": "MIT",
+    "require": {
+        "php": "^8.2",
+        "phpmailer/phpmailer": "^6.9"
+    },
+    "autoload": {
+        "psr-4": {
+            "AlumniIstü\\": "src/"
+        }
+    },
+    "config": {
+        "optimize-autoloader": true,
+        "sort-packages": true
+    }
+}

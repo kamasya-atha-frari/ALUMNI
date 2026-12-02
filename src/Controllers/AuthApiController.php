@@ -10,6 +10,8 @@ use AlumniIstü\Middleware\AuthMiddleware;
 use AlumniIstü\Services\AuthService;
 use AlumniIstü\Services\CaptchaService;
 use AlumniIstü\Services\GoogleOAuthService;
+use AlumniIstü\Services\MailService;
+use AlumniIstü\Services\PasswordResetService;
 use AlumniIstü\Services\TokenService;
 
 class AuthApiController {
@@ -17,17 +19,23 @@ class AuthApiController {
     private CaptchaService $captchaService;
     private GoogleOAuthService $googleOAuthService;
     private TokenService $tokenService;
+    private MailService $mailService;
+    private PasswordResetService $passwordResetService;
 
     public function __construct(
         ?AuthService $authService = null,
         ?CaptchaService $captchaService = null,
         ?GoogleOAuthService $googleOAuthService = null,
-        ?TokenService $tokenService = null
+        ?TokenService $tokenService = null,
+        ?MailService $mailService = null,
+        ?PasswordResetService $passwordResetService = null
     ) {
         $this->tokenService = $tokenService ?? new TokenService();
         $this->authService = $authService ?? new AuthService(null, $this->tokenService);
         $this->captchaService = $captchaService ?? new CaptchaService();
         $this->googleOAuthService = $googleOAuthService ?? new GoogleOAuthService();
+        $this->mailService = $mailService ?? new MailService();
+        $this->passwordResetService = $passwordResetService ?? new PasswordResetService($this->authService, $this->mailService);
     }
 
     /**
@@ -94,6 +102,18 @@ class AuthApiController {
             (int)$result['token']['expires_in']
         );
 
+        // Trigger welcome email via MailService (non-blocking: errors are logged gracefully)
+        $welcomeEmailSent = false;
+        try {
+            $mailResult = $this->mailService->sendWelcomeEmail(
+                (string)($result['user']['email'] ?? ''),
+                (string)($result['user']['full_name'] ?? $result['user']['username'] ?? 'AlumniIstü Member')
+            );
+            $welcomeEmailSent = (bool)($mailResult['ok'] ?? false);
+        } catch (\Throwable $e) {
+            error_log('Welcome email exception during registration: ' . $e->getMessage());
+        }
+
         Response::json([
             'status' => 'success',
             'message' => 'Account registered successfully.',
@@ -103,6 +123,7 @@ class AuthApiController {
                 'token_type' => $result['token']['token_type'],
                 'expires_in' => $result['token']['expires_in'],
                 'expires_at' => $result['token']['expires_at'],
+                'welcome_email_sent' => $welcomeEmailSent,
             ],
         ], 201);
     }
@@ -426,6 +447,17 @@ class AuthApiController {
             (int)$authResult['token']['expires_in']
         );
 
+        if (!empty($authResult['is_new_user'])) {
+            try {
+                $this->mailService->sendWelcomeEmail(
+                    (string)($authResult['user']['email'] ?? ''),
+                    (string)($authResult['user']['full_name'] ?? $authResult['user']['username'] ?? 'AlumniIstü Member')
+                );
+            } catch (\Throwable $e) {
+                error_log('Welcome email exception during Google OAuth registration: ' . $e->getMessage());
+            }
+        }
+
         if ($wantsJson) {
             Response::json([
                 'status' => 'success',
@@ -495,6 +527,17 @@ class AuthApiController {
             (int)$authResult['token']['expires_in']
         );
 
+        if (!empty($authResult['is_new_user'])) {
+            try {
+                $this->mailService->sendWelcomeEmail(
+                    (string)($authResult['user']['email'] ?? ''),
+                    (string)($authResult['user']['full_name'] ?? $authResult['user']['username'] ?? 'AlumniIstü Member')
+                );
+            } catch (\Throwable $e) {
+                error_log('Welcome email exception during Google token registration: ' . $e->getMessage());
+            }
+        }
+
         Response::json([
             'status' => 'success',
             'message' => !empty($authResult['is_new_user'])
@@ -523,6 +566,91 @@ class AuthApiController {
                 'samesite' => 'Lax',
             ]);
         }
+    }
+
+    /**
+     * POST /api/v1/auth/forgot-password
+     * Request a password reset link via PasswordResetService -> MailService.
+     */
+    public function forgotPassword(): void {
+        $input = $this->getRequestPayload();
+        $email = (string)($input['email'] ?? '');
+
+        $result = $this->passwordResetService->requestReset($email);
+
+        if (!$result['ok']) {
+            Response::json([
+                'status' => 'error',
+                'code' => $result['status'],
+                'error_code' => $result['error_code'] ?? 'FORGOT_PASSWORD_FAILED',
+                'message' => $result['message'],
+            ], $result['status']);
+            return;
+        }
+
+        Response::json([
+            'status' => 'success',
+            'message' => $result['message'],
+            'data' => $result['data'] ?? [],
+        ], 200);
+    }
+
+    /**
+     * GET /api/v1/auth/reset-password/verify?token=...
+     * Verify whether a password reset token is valid and unexpired before submitting a new password.
+     */
+    public function verifyResetToken(): void {
+        $token = (string)($_GET['token'] ?? '');
+        $check = $this->passwordResetService->verifyToken($token);
+
+        if (!$check['valid']) {
+            Response::json([
+                'status' => 'error',
+                'code' => $check['status'],
+                'error_code' => $check['error_code'] ?? 'RESET_TOKEN_INVALID',
+                'message' => $check['message'],
+            ], $check['status']);
+            return;
+        }
+
+        Response::json([
+            'status' => 'success',
+            'message' => $check['message'],
+            'data' => [
+                'valid' => true,
+                'email' => $check['email'] ?? null,
+                'expires_at' => $check['expires_at'] ?? null,
+            ],
+        ], 200);
+    }
+
+    /**
+     * POST /api/v1/auth/reset-password
+     * Validate token, hash and update user password, and invalidate the used token.
+     */
+    public function resetPassword(): void {
+        $input = $this->getRequestPayload();
+        $token = (string)($input['token'] ?? '');
+        $password = (string)($input['password'] ?? '');
+        $confirmation = isset($input['password_confirmation']) ? (string)$input['password_confirmation'] : null;
+
+        $result = $this->passwordResetService->resetPassword($token, $password, $confirmation);
+
+        if (!$result['ok']) {
+            Response::json([
+                'status' => 'error',
+                'code' => $result['status'],
+                'error_code' => $result['error_code'] ?? 'RESET_PASSWORD_FAILED',
+                'message' => $result['message'],
+                'errors' => $result['errors'] ?? [],
+            ], $result['status']);
+            return;
+        }
+
+        Response::json([
+            'status' => 'success',
+            'message' => $result['message'],
+        ], 200);
     }
 
     /**

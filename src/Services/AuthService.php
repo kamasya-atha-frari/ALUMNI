@@ -445,6 +445,62 @@ class AuthService {
     }
 
     /**
+     * Find a sanitized user account by email address (case-insensitive).
+     */
+    public function findByEmail(string $email): ?array {
+        $cleanEmail = strtolower(trim($email));
+        if ($cleanEmail === '') {
+            return null;
+        }
+        $raw = $this->findRawByEmail($cleanEmail);
+        return $raw !== null ? $this->sanitizeUser($raw) : null;
+    }
+
+    /**
+     * Update a user's password hash by email address (used by PasswordResetService).
+     * Uses prepared PDO statements with standby JSON fallback support.
+     */
+    public function updatePasswordByEmail(string $email, string $passwordHash): bool {
+        $cleanEmail = strtolower(trim($email));
+        if ($cleanEmail === '' || $passwordHash === '') {
+            return false;
+        }
+
+        $pdo = $this->getReadyPdo();
+        if ($pdo) {
+            try {
+                $stmt = $pdo->prepare('
+                    UPDATE users
+                    SET password_hash = :password_hash
+                    WHERE LOWER(email) = :email
+                ');
+                $stmt->execute([
+                    'password_hash' => $passwordHash,
+                    'email' => $cleanEmail,
+                ]);
+                return $stmt->rowCount() > 0;
+            } catch (\Throwable $e) {
+                // Fall through to standby store
+            }
+        }
+
+        $store = $this->readFallbackStore();
+        $updated = false;
+        foreach ($store as &$item) {
+            if (strtolower((string)($item['email'] ?? '')) === $cleanEmail) {
+                $item['password_hash'] = $passwordHash;
+                $item['updated_at'] = gmdate('Y-m-d H:i:s');
+                $updated = true;
+                break;
+            }
+        }
+        if ($updated) {
+            $this->writeFallbackStore($store);
+        }
+        return $updated;
+    }
+
+    /**
      * Admin RBAC: List all registered users (sanitized, without password_hash) with optional filtering.
      */
     public function listUsers(array $filters = []): array {
