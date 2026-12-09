@@ -1,0 +1,72 @@
+# Render.com Blueprint — AlumniIstü (PHP 8.2 + Apache Docker + TiDB Cloud)
+# Docs: https://render.com/docs/blueprint-spec
+
+services:
+  - type: web
+    name: alumni-istu
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: free
+    region: frankfurt
+    branch: main
+    healthCheckPath: /api/health
+    autoDeployTrigger: checksPass
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: APP_DEBUG
+        value: "false"
+      - key: APP_URL
+        sync: false
+      - key: RUN_MIGRATIONS_ON_START
+        value: "true"
+
+      # TiDB Cloud Serverless (MySQL-compatible with TLS on port 4000)
+      - key: DB_HOST
+        sync: false
+      - key: DB_PORT
+        value: "4000"
+      - key: DB_NAME
+        value: alumni_istu
+      - key: DB_USER
+        sync: false
+      - key: DB_PASS
+        sync: false
+      - key: DB_SSL
+        value: "true"
+      - key: DB_SSL_CA
+        value: /etc/ssl/certs/ca-certificates.crt
+      - key: DB_SSL_VERIFY_SERVER_CERT
+        value: "false"
+
+      # Authentication & Admin
+      - key: JWT_SECRET
+        generateValue: true
+      - key: AUTH_TOKEN_TTL_SECONDS
+        value: "3600"
+      - key: ADMIN_EMAIL
+        sync: false
+
+      # Outbound Mail (Mailtrap SMTP)
+      - key: MAIL_HOST
+        value: sandbox.smtp.mailtrap.io
+      - key: MAIL_PORT
+        value: "2525"
+      - key: MAIL_USERNAME
+        sync: false
+      - key: MAIL_PASSWORD
+        sync: false
+      - key: MAIL_ENCRYPTION
+        value: tls
+      - key: MAIL_FROM_ADDRESS
+        value: noreply@alumniistu.local
+      - key: MAIL_FROM_NAME
+        value: AlumniIstü
+
+      # External AI Assistant (Google Gemini; safe local fallback when empty)
+      - key: AI_PROVIDER
+        value: gemini
+      - key: AI_MODEL
+        value: gemini-2.0-flash
+      - key: AI_API_KEY
+        sync: false

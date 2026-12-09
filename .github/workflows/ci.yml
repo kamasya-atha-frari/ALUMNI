@@ -1,0 +1,105 @@
+name: CI Gate — Docker Build, MySQL & Health Check
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  docker-health-gate:
+    name: Build Image, Migrate alumni_istu & Verify /api/health
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build Docker image (alumni-app)
+        run: docker build -t alumni-app .
+
+      - name: Run PHP syntax lint & unit verification inside built image
+        run: |
+          docker run --rm --entrypoint sh alumni-app -c '
+            set -e
+            find public src database tests -name "*.php" -print0 | xargs -0 -n1 php -l
+            php tests/test_external_services.php
+            php tests/test_auth_and_captcha.php
+            php tests/test_admin_panel.php
+          '
+
+      - name: Start temporary MySQL 8.0 container (alumni_istu)
+        run: |
+          docker network create alumni-ci-net
+          docker run -d \
+            --name alumni-ci-db \
+            --network alumni-ci-net \
+            -e MYSQL_DATABASE=alumni_istu \
+            -e MYSQL_USER=alumni_admin \
+            -e MYSQL_PASSWORD=ci_test_password \
+            -e MYSQL_ROOT_PASSWORD=ci_root_password \
+            mysql:8.0
+
+          echo "Waiting for MySQL 8.0 (alumni_istu) to accept connections..."
+          for i in $(seq 1 30); do
+            if docker exec alumni-ci-db mysqladmin ping -h 127.0.0.1 -ualumni_admin -pci_test_password --silent; then
+              echo "MySQL is ready!"
+              exit 0
+            fi
+            sleep 2
+          done
+
+          echo "ERROR: MySQL did not become ready in time."
+          docker logs alumni-ci-db
+          exit 1
+
+      - name: Start alumni-app linked to alumni_istu on port 8080 (Render PORT=10000 mode)
+        run: |
+          docker run -d \
+            --name alumni-ci-app \
+            --network alumni-ci-net \
+            -p 8080:10000 \
+            -e APP_ENV=testing \
+            -e PORT=10000 \
+            -e DB_HOST=alumni-ci-db \
+            -e DB_PORT=3306 \
+            -e DB_NAME=alumni_istu \
+            -e DB_USER=alumni_admin \
+            -e DB_PASS=ci_test_password \
+            -e DB_SSL=false \
+            -e RUN_MIGRATIONS_ON_START=true \
+            -e JWT_SECRET=ci-test-hs256-secret-2026 \
+            alumni-app
+
+      - name: Poll http://localhost:8080/api/health until HTTP 200
+        run: |
+          for i in $(seq 1 30); do
+            HTTP_CODE=$(curl -s -o /tmp/health_body.json -w "%{http_code}" http://localhost:8080/api/health || echo "000")
+            echo "Attempt ${i}/30 — HTTP ${HTTP_CODE}"
+            if [ "${HTTP_CODE}" = "200" ]; then
+              cat /tmp/health_body.json
+              echo ""
+              grep -q '"status": *"ok"' /tmp/health_body.json
+              grep -q '"database": *"connected"' /tmp/health_body.json
+              echo "CI Health Check PASSED (HTTP 200, database connected)."
+              exit 0
+            fi
+            sleep 2
+          done
+
+          echo "ERROR: /api/health did not return HTTP 200 within timeout."
+          cat /tmp/health_body.json || true
+          echo "--- alumni-ci-app logs ---"
+          docker logs alumni-ci-app || true
+          echo "--- alumni-ci-db logs ---"
+          docker logs alumni-ci-db || true
+          exit 1
+
+      - name: Clean up CI containers and network
+        if: always()
+        run: |
+          docker rm -f alumni-ci-app alumni-ci-db || true
+          docker network rm alumni-ci-net || true

@@ -25,9 +25,13 @@ class TokenService {
     }
 
     private function getSecret(): string {
-        $secret = (string)Env::get('AUTH_TOKEN_SECRET', '');
+        $secret = trim((string)Env::get('AUTH_TOKEN_SECRET', ''));
         if ($secret !== '') {
             return $secret;
+        }
+        $jwtSecret = trim((string)Env::get('JWT_SECRET', ''));
+        if ($jwtSecret !== '') {
+            return $jwtSecret;
         }
         return 'alumni-istu-hs256-dev-secret-change-in-production-2026';
     }

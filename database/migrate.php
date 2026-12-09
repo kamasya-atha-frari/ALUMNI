@@ -2,12 +2,17 @@
 declare(strict_types=1);
 
 /**
- * AlumniIstü Database Migration Runner
+ * AlumniIstü Database Migration Runner (MySQL 8.0 & TiDB Cloud compatible)
  * Usage:
  *   php database/migrate.php [up|status|fresh]
  */
 
-// Autoload core classes
+$composerAutoload = __DIR__ . '/../vendor/autoload.php';
+if (file_exists($composerAutoload)) {
+    require_once $composerAutoload;
+}
+
+// Autoload core classes (standby fallback)
 spl_autoload_register(function (string $class): void {
     $prefix = 'AlumniIstü\\';
     $baseDir = __DIR__ . '/../src/';
@@ -30,10 +35,64 @@ echo "\033[1;36m==================================================\033[0m\n\n";
 
 $pdo = Database::getConnection();
 if (!$pdo) {
-    echo "\033[1;31m[ERROR] Unable to connect to MySQL database.\033[0m\n";
+    echo "\033[1;31m[ERROR] Unable to connect to MySQL/TiDB database (" . Database::getDatabaseName() . ").\033[0m\n";
     echo "Reason: " . (Database::getLastError() ?? 'Unknown connection error') . "\n";
-    echo "Check your environment variables in .env (DB_HOST, DB_PORT, DB_NAME, DB_USER, DB_PASS).\n";
+    echo "Check your environment variables (DB_HOST, DB_PORT, DB_NAME, DB_USER, DB_PASS, DB_SSL).\n";
     exit(1);
+}
+
+/**
+ * Split a SQL migration file into individual statements so it runs cleanly on
+ * both MySQL 8.0 and TiDB Cloud (where multi-statement DDL is disabled by default).
+ *
+ * @return array<int, string>
+ */
+function splitSqlStatements(string $sql): array {
+    // Strip single-line SQL comments (-- ...)
+    $lines = preg_split('/\R/', $sql) ?: [];
+    $filtered = [];
+    foreach ($lines as $line) {
+        if (preg_match('/^\s*--/', $line)) {
+            continue;
+        }
+        $filtered[] = $line;
+    }
+    $cleaned = implode("\n", $filtered);
+
+    $statements = [];
+    $buffer = '';
+    $inSingle = false;
+    $inDouble = false;
+    $len = strlen($cleaned);
+
+    for ($i = 0; $i < $len; $i++) {
+        $ch = $cleaned[$i];
+        $prev = $i > 0 ? $cleaned[$i - 1] : '';
+
+        if ($ch === "'" && !$inDouble && $prev !== '\\') {
+            $inSingle = !$inSingle;
+        } elseif ($ch === '"' && !$inSingle && $prev !== '\\') {
+            $inDouble = !$inDouble;
+        }
+
+        if ($ch === ';' && !$inSingle && !$inDouble) {
+            $stmt = trim($buffer);
+            if ($stmt !== '') {
+                $statements[] = $stmt;
+            }
+            $buffer = '';
+            continue;
+        }
+
+        $buffer .= $ch;
+    }
+
+    $tail = trim($buffer);
+    if ($tail !== '') {
+        $statements[] = $tail;
+    }
+
+    return $statements;
 }
 
 // 1. Ensure migrations tracking table exists
@@ -43,11 +102,11 @@ $pdo->exec("
         migration VARCHAR(255) NOT NULL UNIQUE,
         batch INT NOT NULL,
         executed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
 ");
 
 $migrationsDir = __DIR__ . '/migrations';
-$files = glob($migrationsDir . '/*.sql');
+$files = glob($migrationsDir . '/*.sql') ?: [];
 sort($files);
 
 if (empty($files)) {
@@ -63,15 +122,15 @@ if ($action === 'status') {
         $appliedMap[$row['migration']] = $row;
     }
 
-    echo "Migration Status:\n";
-    echo sprintf("%-40s | %-8s | %-20s\n", "Migration File", "Status", "Executed At");
-    echo str_repeat("-", 75) . "\n";
+    echo "Migration Status (Database: " . Database::getDatabaseName() . "):\n";
+    echo sprintf("%-45s | %-8s | %-20s\n", "Migration File", "Status", "Executed At");
+    echo str_repeat("-", 80) . "\n";
     foreach ($files as $file) {
         $base = basename($file);
         if (isset($appliedMap[$base])) {
-            echo sprintf("\033[32m%-40s | %-8s | %-20s\033[0m\n", $base, "APPLIED", $appliedMap[$base]['executed_at']);
+            echo sprintf("\033[32m%-45s | %-8s | %-20s\033[0m\n", $base, "APPLIED", $appliedMap[$base]['executed_at']);
         } else {
-            echo sprintf("\033[33m%-40s | %-8s | %-20s\033[0m\n", $base, "PENDING", "-");
+            echo sprintf("\033[33m%-45s | %-8s | %-20s\033[0m\n", $base, "PENDING", "-");
         }
     }
     echo "\n";
@@ -80,13 +139,13 @@ if ($action === 'status') {
 
 if ($action === 'fresh') {
     echo "\033[1;33m[WARNING] Dropping existing database tables...\033[0m\n";
-    $pdo->exec("SET FOREIGN_KEY_CHECKS = 0;");
+    $pdo->exec("SET FOREIGN_KEY_CHECKS = 0");
     $tables = $pdo->query("SHOW TABLES")->fetchAll(PDO::FETCH_COLUMN);
     foreach ($tables as $table) {
-        $pdo->exec("DROP TABLE IF EXISTS `{$table}`;");
+        $pdo->exec("DROP TABLE IF EXISTS `{$table}`");
         echo "  Dropped table: {$table}\n";
     }
-    $pdo->exec("SET FOREIGN_KEY_CHECKS = 1;");
+    $pdo->exec("SET FOREIGN_KEY_CHECKS = 1");
 
     // Recreate migrations table
     $pdo->exec("
@@ -95,7 +154,7 @@ if ($action === 'fresh') {
             migration VARCHAR(255) NOT NULL UNIQUE,
             batch INT NOT NULL,
             executed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
     ");
     echo "\033[32m✔ Tables wiped clean. Running all migrations fresh...\033[0m\n\n";
 }
@@ -117,14 +176,28 @@ foreach ($files as $file) {
     }
 
     echo "Migrating: \033[1;34m{$baseName}\033[0m ... ";
-    $sql = file_get_contents($file);
+    $sql = (string)file_get_contents($file);
+    $statements = splitSqlStatements($sql);
 
     try {
-        $pdo->exec($sql);
-        $insertStmt = $pdo->prepare("INSERT INTO migrations (migration, batch) VALUES (:migration, :batch)");
+        foreach ($statements as $statement) {
+            try {
+                $pdo->exec($statement);
+            } catch (\PDOException $stmtErr) {
+                $driverCode = (int)($stmtErr->errorInfo[1] ?? 0);
+                // Idempotent handling if schema.sql already created table/column/index:
+                // 1050 = Table already exists, 1060 = Duplicate column name, 1061 = Duplicate key name
+                if (in_array($driverCode, [1050, 1060, 1061], true)) {
+                    continue;
+                }
+                throw $stmtErr;
+            }
+        }
+
+        $insertStmt = $pdo->prepare("INSERT IGNORE INTO migrations (migration, batch) VALUES (:migration, :batch)");
         $insertStmt->execute([
             'migration' => $baseName,
-            'batch' => $nextBatch
+            'batch' => $nextBatch,
         ]);
         echo "\033[32mDONE ✔\033[0m\n";
         $appliedCount++;

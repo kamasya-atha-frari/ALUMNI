@@ -64,7 +64,11 @@ class GoogleOAuthService {
 
     private function getStateSecret(): string {
         $secret = trim((string)Env::get('AUTH_TOKEN_SECRET', ''));
-        return $secret !== '' ? $secret : 'alumni-istu-hs256-dev-secret-change-in-production-2026';
+        if ($secret !== '') {
+            return $secret;
+        }
+        $jwtSecret = trim((string)Env::get('JWT_SECRET', ''));
+        return $jwtSecret !== '' ? $jwtSecret : 'alumni-istu-hs256-dev-secret-change-in-production-2026';
     }
 
     /**

@@ -377,22 +377,22 @@ docker compose up
 destroys and recreates the container, causing MySQL to re-initialize its data directory and completely "forget" newly created records.
 
 ### 5.2 The Architectural Solution
-AlumniIstü employs an isolated **Docker Named Volume** (`nexus_mysql_data`) mounted to the MySQL container storage root:
+AlumniIstü employs an isolated **Docker Named Volume** (`alumni_istu_mysql_data`) mounted to the MySQL container storage root:
 
 ```yaml
 services:
   db:
     volumes:
-      - nexus_mysql_data:/var/lib/mysql
+      - alumni_istu_mysql_data:/var/lib/mysql
 
 volumes:
-  nexus_mysql_data:
+  alumni_istu_mysql_data:
     driver: local
 ```
 
 Because named volumes are decoupled from container lifecycles:
-1. `docker compose down` halts and removes containers, networks, and images, but leaves `nexus_mysql_data` untouched on the host filesystem.
-2. `docker compose up` spins up fresh containers and re-attaches `nexus_mysql_data`, instantly recovering all accumulated rows, indexes, and transactions.
+1. `docker compose down` halts and removes containers, networks, and images, but leaves `alumni_istu_mysql_data` untouched on the host filesystem.
+2. `docker compose up` spins up fresh containers and re-attaches `alumni_istu_mysql_data`, instantly recovering all accumulated rows, indexes, and transactions.
 
 ### 5.3 Automated Verification Protocol
 To execute the automated forgetting test:
@@ -407,10 +407,10 @@ To execute the automated forgetting test:
              Result: HTTP 201 Created (ID: #42)
              
 2. [DOWN]    docker compose down
-             Containers removed; persistent volume nexus_mysql_data preserved.
+             Containers removed; persistent volume alumni_istu_mysql_data preserved.
              
 3. [UP]      docker compose up -d
-             New containers launched; nexus_mysql_data remounted.
+             New containers launched; alumni_istu_mysql_data remounted.
              
 4. [CHECK]   GET /api/v1/alumni/42
              Result: HTTP 200 OK (Data intact)

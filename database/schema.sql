@@ -1,11 +1,11 @@
 -- =====================================================================
 -- AlumniIstü - Next-Gen Alumni Intelligence Engine
--- Database Schema (MySQL 8.0 / InnoDB / utf8mb4)
--- Target: AlumniIstü
+-- Database Schema (MySQL 8.0 / TiDB Cloud / InnoDB / utf8mb4)
+-- Target Database: alumni_istu
 -- =====================================================================
 
-CREATE DATABASE IF NOT EXISTS AlumniIstü CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
-USE AlumniIstü;
+CREATE DATABASE IF NOT EXISTS alumni_istu CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+USE alumni_istu;
 
 -- 1. Departments & Faculties Table
 CREATE TABLE IF NOT EXISTS departments (

@@ -43,7 +43,7 @@
 
 ### 2.1 The Forgetting Test Protocol (Requirement ①)
 Container filesystems are volatile by default. To guarantee database persistence across container destruction and restarts:
-- MySQL data is mounted to a durable **Docker Named Volume**: `nexus_mysql_data:/var/lib/mysql`.
+- MySQL data is mounted to a durable **Docker Named Volume**: `alumni_istu_mysql_data:/var/lib/mysql`.
 - When running `docker compose down` followed by `docker compose up`, all records, tables, and migrations are strictly preserved.
 - Run the automated validation script:
   ```bash
@@ -515,7 +515,7 @@ In strict adherence to project evaluation instructions:
 docker compose up --build
 ```
 
-- Boots **MySQL 8.0** with health checks, automatically creating and mounting named volume `nexus_mysql_data`.
+- Boots **MySQL 8.0** (`alumni_istu`) with health checks, automatically creating and mounting named volume `alumni_istu_mysql_data`.
 - Boots **PHP 8.2 Apache**, routing traffic through `/public/index.php`.
 - The application will be immediately live at: **`http://localhost:8080`**.
 - Subdirectory deployments on local Apache/XAMPP (`http://localhost/alumni`) are automatically supported via dynamic base path normalization.
@@ -637,7 +637,7 @@ curl -X POST http://localhost:8080/api/v1/job-postings -d '{"title":"Backend Eng
 | **AI Assistant API** | [`http://localhost:8080/api/v1/ai/job-description`](http://localhost:8080/api/v1/ai/job-description) | `GET/POST` | `/api/v1/ai/{status,job-description,alumni-bio}` via AiService → GeminiAiProvider |
 | **Profile API** | [`http://localhost:8080/api/v1/profile/me`](http://localhost:8080/api/v1/profile/me) | `GET/PATCH` | Authenticated own profile, `/me/activity`, and ownership-enforced `/users/{id}` |
 | **Admin API** | [`http://localhost:8080/api/v1/admin/overview`](http://localhost:8080/api/v1/admin/overview) | `CRUD` | Admin-only `/api/v1/admin/{overview,users,alumni,job-postings,announcements}` |
-| **Health Probe** | [`http://localhost:8080/api/v1/health`](http://localhost:8080/api/v1/health) | `GET` | System memory telemetry and database connectivity status |
+| **Health Probe** | [`http://localhost:8080/api/health`](http://localhost:8080/api/health) | `GET` | Live PHP + `alumni_istu` DB probe (`200 OK` / `503` if DB unreachable; also `/api/v1/health`) |
 | **Users API** | [`http://localhost:8080/api/users`](http://localhost:8080/api/users) | `GET/POST` | Week 03 In-Memory User CRUD without database |
 | **List Alumni** | [`http://localhost:8080/api/v1/alumni`](http://localhost:8080/api/v1/alumni) | `GET` | Query alumni (`?cohort=`, `?industry=`, `?mentor=`, `?search=`) |
 | **Create Alumni**| [`http://localhost:8080/api/v1/alumni`](http://localhost:8080/api/v1/alumni) | `POST` | Create new alumni record (`POST /api/users` also supported) |
@@ -670,7 +670,82 @@ docker compose exec app php database/seed.php --count=20
 
 ---
 
-## 6. Academic Context & Course Information
+## 6. Going Live: Automated CI/CD Deployment (`GitHub Actions → TiDB Cloud → Render.com`)
+
+AlumniIstü is configured for zero-cost cloud deployment using **GitHub Actions** as a CI verification gate, **TiDB Cloud Serverless** (MySQL 8.0-compatible over TLS) for persistent database hosting (`alumni_istu`), and **Render.com** (Docker Free Plan, Frankfurt region) for the PHP 8.2 + Apache web service.
+
+```mermaid
+flowchart LR
+    Dev["Push / PR to main"] --> GHA["GitHub Actions CI\n(.github/workflows/ci.yml)"]
+    GHA --> Build["docker build -t alumni-app ."]
+    Build --> TestDB["Temp MySQL 8.0\n(MYSQL_DATABASE=alumni_istu)"]
+    TestDB --> Health["Poll /api/health == 200\n(PORT=10000 + Boot Migrations)"]
+    Health -- "checksPass" --> Render["Render.com Web Service\n(render.yaml • Docker • Frankfurt)"]
+    Render -- "PDO MySQL + TLS (Port 4000)" --> TiDB["TiDB Cloud Serverless\n(Database: alumni_istu)"]
+```
+
+### 6.1 Database Standardization (`alumni_istu`)
+- All SQL schemas (`database/schema.sql`), migrations (`database/migrations/*.sql`), Docker Compose defaults (`docker-compose.yml`), environment templates (`.env.example`), and PHP PDO fallbacks (`src/Core/Database.php`) consistently target the **`alumni_istu`** database.
+- `src/Core/Database.php` supports both local Docker MySQL (`DB_PORT=3306`, `DB_SSL=false`) and TiDB Cloud Serverless (`DB_PORT=4000`, `DB_SSL=true`) using `/etc/ssl/certs/ca-certificates.crt` (`PDO::MYSQL_ATTR_SSL_CA` + `PDO::MYSQL_ATTR_SSL_VERIFY_SERVER_CERT=false` fallback).
+
+### 6.2 Step 1 — Provision TiDB Cloud Serverless Database
+1. Create a free **Serverless** cluster on [TiDB Cloud](https://tidbcloud.com/) (select **Frankfurt / eu-central-1** to stay close to Render Frankfurt).
+2. Open the **SQL Editor** (or connect via MySQL CLI) and create the standardized database:
+   ```sql
+   CREATE DATABASE IF NOT EXISTS alumni_istu CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+   ```
+3. Copy your TiDB Cloud connection details (**Connect → General**):
+   - `DB_HOST`: e.g., `gateway01.eu-central-1.prod.aws.tidbcloud.com`
+   - `DB_PORT`: `4000`
+   - `DB_NAME`: `alumni_istu`
+   - `DB_USER`: `<your-tidb-prefix>.root`
+   - `DB_PASS`: `<your-tidb-password>`
+   - `DB_SSL`: `true`
+
+### 6.3 Step 2 — GitHub Actions CI Gate (`.github/workflows/ci.yml`)
+Every `push` and `pull_request` to `main` automatically runs:
+1. `docker build -t alumni-app .` (validating Composer dependencies, CA certs, Apache config, and entrypoint).
+2. PHP syntax lint (`php -l`) and automated unit suites inside the built image.
+3. Temporary `mysql:8.0` container initialized with `MYSQL_DATABASE=alumni_istu`.
+4. Runs `alumni-app` with Render-identical dynamic port binding (`PORT=10000`, mapped to host `8080`) and `RUN_MIGRATIONS_ON_START=true`.
+5. Polls `GET http://localhost:8080/api/health` until HTTP `200` with `{"status":"ok","database":"connected"}`.
+
+### 6.4 Step 3 — Deploy on Render.com via Blueprint (`render.yaml`)
+1. In the [Render Dashboard](https://dashboard.render.com/), click **New → Blueprint**, connect this GitHub repository, and select the `main` branch.
+2. Render automatically reads `render.yaml`:
+   - `type: web`, `runtime: docker`, `plan: free`, `region: frankfurt`
+   - `healthCheckPath: /api/health`
+   - `autoDeployTrigger: checksPass` (only deploys after GitHub Actions CI succeeds)
+   - Dynamic `$PORT` binding (`0.0.0.0:$PORT`) handled automatically by `docker-entrypoint.sh`
+   - `RUN_MIGRATIONS_ON_START=true` runs idempotent SQL migrations (`database/migrate.php up`) on container boot
+3. Fill in the `sync: false` secrets in the Render Environment dashboard:
+
+| Variable | Value / Example | Notes |
+| :--- | :--- | :--- |
+| `APP_ENV` | `production` | Set by `render.yaml` |
+| `APP_URL` | `https://alumni-istu.onrender.com` | Used in password reset links |
+| `RUN_MIGRATIONS_ON_START` | `true` | Runs idempotent `database/migrate.php up` on boot |
+| `DB_HOST` | `gateway01.eu-central-1.prod.aws.tidbcloud.com` | TiDB Cloud Serverless host |
+| `DB_PORT` | `4000` | TiDB Cloud TLS port (`3306` locally) |
+| `DB_NAME` | `alumni_istu` | Standardized database name |
+| `DB_USER` / `DB_PASS` | *(from TiDB Cloud)* | Secret credentials |
+| `DB_SSL` | `true` | Enables PDO MySQL TLS with `/etc/ssl/certs/ca-certificates.crt` |
+| `JWT_SECRET` | *(auto-generated)* | Generated automatically by Render (`generateValue: true`) |
+| `ADMIN_EMAIL` | `kamasyaatha.frari@ogr.iu.edu.tr` | Owner admin email |
+| `MAIL_HOST` / `MAIL_PORT` | `sandbox.smtp.mailtrap.io` / `2525` | Mailtrap SMTP host & port |
+| `MAIL_USERNAME` / `MAIL_PASSWORD` | *(from Mailtrap)* | SMTP auth credentials |
+| `MAIL_FROM_ADDRESS` / `MAIL_FROM_NAME` | `noreply@alumniistu.local` / `AlumniIstü` | Outbound sender identity |
+| `AI_API_KEY` | *(optional Gemini key)* | Leave blank for safe local AI fallback mode |
+
+### 6.5 Free-Plan Caveats & Production Notes
+- **Render Free Plan Cold Starts**: Web services on Render's free tier spin down after **15 minutes of inactivity**; the first request after idle takes ~30–50 seconds while the container boots, runs idempotent migration checks, and passes `/api/health`.
+- **Ephemeral Container Filesystem**: Local files written inside the container (such as `logs/error.logs` or JSON standby fallback stores) reset on every redeploy or restart—all persistent state lives in **TiDB Cloud (`alumni_istu`)**.
+- **TiDB Cloud Serverless Free Tier**: Enforces TLS on port `4000`, disables multi-statement DDL by default (handled automatically by statement splitting in `database/migrate.php`), and includes generous free storage/RU quotas suitable for academic and portfolio deployments.
+- **Health Check Behavior**: `GET /api/health` returns **HTTP `200`** (`{"status":"ok","database":"connected"}`) when PHP and `alumni_istu` are healthy, or **HTTP `503`** (`{"status":"error","database":"disconnected"}`) if the database connection fails so Render does not route traffic to an unhealthy instance.
+
+---
+
+## 7. Academic Context & Course Information
 - **Institution**: Istanbul University (`ogr.iu.edu.tr`)
 - **Faculty**: Faculty of Economics (İktisat Fakültesi)
 - **Department**: Management Information Systems (Yönetim Bilişim Sistemleri - YBS)
