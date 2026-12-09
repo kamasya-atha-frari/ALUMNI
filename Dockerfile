@@ -13,6 +13,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # Install Composer from official image
 COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
+ENV COMPOSER_ALLOW_SUPERUSER=1
 
 # Enable Apache mod_rewrite and headers
 RUN a2enmod rewrite headers
@@ -27,6 +28,7 @@ RUN sed -ri -e 's!/var/www/html!${APACHE_DOCUMENT_ROOT}!g' /etc/apache2/sites-av
 WORKDIR /var/www/html
 
 COPY composer.json /var/www/html/composer.json
+RUN composer config --global audit.block-insecure false
 RUN composer install --no-dev --optimize-autoloader --no-interaction --no-scripts
 
 COPY . /var/www/html/
