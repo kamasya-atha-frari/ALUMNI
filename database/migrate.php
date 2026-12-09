@@ -33,11 +33,33 @@ echo "\033[1;36m==================================================\033[0m\n";
 echo "\033[1;36m      AlumniIstü Database Migration Engine       \033[0m\n";
 echo "\033[1;36m==================================================\033[0m\n\n";
 
+$diag = Database::getDiagnosticInfo();
+echo sprintf(
+    "Target: %s:%s/%s (user: %s, ssl: %s, ca_exists: %s)\n",
+    $diag['db_host'],
+    $diag['db_port'],
+    $diag['db_name'],
+    $diag['db_user'],
+    $diag['ssl_enabled'] ? 'true' : 'false',
+    $diag['ssl_ca_exists'] ? 'true' : 'false'
+);
+
+// Auto-create target database (e.g. `alumni_istu`) on TiDB Cloud / MySQL if it does not exist yet
 $pdo = Database::getConnection();
+if (!$pdo) {
+    // Fallback: attempt server-level connection to create database explicitly before retrying
+    if (Database::ensureDatabaseExists()) {
+        echo "\033[32m✔ Ensured database '" . Database::getDatabaseName() . "' exists.\033[0m\n";
+        Database::resetConnection();
+        $pdo = Database::getConnection();
+    }
+}
+
 if (!$pdo) {
     echo "\033[1;31m[ERROR] Unable to connect to MySQL/TiDB database (" . Database::getDatabaseName() . ").\033[0m\n";
     echo "Reason: " . (Database::getLastError() ?? 'Unknown connection error') . "\n";
-    echo "Check your environment variables (DB_HOST, DB_PORT, DB_NAME, DB_USER, DB_PASS, DB_SSL).\n";
+    echo "Diagnostics: host={$diag['db_host']} port={$diag['db_port']} user={$diag['db_user']} db={$diag['db_name']} ssl=" . ($diag['ssl_enabled'] ? 'true' : 'false') . " ca={$diag['ssl_ca']} (exists=" . ($diag['ssl_ca_exists'] ? 'yes' : 'no') . ")\n";
+    echo "Check your environment variables (DB_HOST, DB_PORT, DB_NAME, DB_USER, DB_PASS, DB_SSL, DB_SSL_CA).\n";
     exit(1);
 }
 

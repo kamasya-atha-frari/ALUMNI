@@ -27,7 +27,7 @@ chown -R www-data:www-data /var/www/html/logs || true
 
 RUN_MIGRATIONS="$(echo "${RUN_MIGRATIONS_ON_START:-false}" | tr '[:upper:]' '[:lower:]')"
 if [[ "${RUN_MIGRATIONS}" == "true" || "${RUN_MIGRATIONS}" == "1" || "${RUN_MIGRATIONS}" == "yes" ]]; then
-    echo "[entrypoint] Running database migrations..."
+    echo "[entrypoint] Ensuring database '${DB_NAME:-alumni_istu}' exists and running migrations (host=${DB_HOST:-127.0.0.1} port=${DB_PORT:-3306} user=${DB_USER:-alumni_admin} ssl=${DB_SSL:-false})..."
     MAX_RETRIES="${MIGRATION_MAX_RETRIES:-5}"
     RETRY_DELAY="${MIGRATION_RETRY_DELAY:-2}"
     ATTEMPT=1
@@ -39,7 +39,7 @@ if [[ "${RUN_MIGRATIONS}" == "true" || "${RUN_MIGRATIONS}" == "1" || "${RUN_MIGR
         fi
 
         if [[ "${ATTEMPT}" -eq "${MAX_RETRIES}" ]]; then
-            echo "[entrypoint] WARNING: Database migrations did not complete after ${MAX_RETRIES} attempts; continuing startup." >&2
+            echo "[entrypoint] WARNING: Database migrations did not complete after ${MAX_RETRIES} attempts; continuing startup so /api/health can report diagnostics." >&2
             break
         fi
 

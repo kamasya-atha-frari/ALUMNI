@@ -1,0 +1,7 @@
+.git
+.env
+.env.local
+.DS_Store
+vendor/
+logs/*.logs
+tests/*.json
