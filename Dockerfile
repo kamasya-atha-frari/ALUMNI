@@ -29,7 +29,7 @@ WORKDIR /var/www/html
 
 COPY composer.json /var/www/html/composer.json
 RUN composer config --global audit.block-insecure false
-RUN composer install --no-dev --optimize-autoloader --no-interaction --no-scripts
+RUN composer install --no-dev --optimize-autoloader --no-interaction --no-scripts --no-audit
 
 COPY . /var/www/html/
 RUN composer dump-autoload --optimize --no-interaction \
